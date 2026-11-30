@@ -1098,7 +1098,7 @@ static ANSC_STATUS EthLink_TriggerVlanRefresh(PDML_ETHERNET pEntry )
     VlanCfg.TPId   = 0;
     int vlanId = 0;
     ULONG TPId = 0;
-    if (EthLink_GetVlanIdAndTPId(pEntry, &VlanCfg.VLANId, &TPId) == ANSC_STATUS_FAILURE)
+    if (EthLink_GetVlanIdAndTPId(pEntry, &vlanId, &TPId) == ANSC_STATUS_FAILURE)
     {
         CcspTraceError(("%s Failed to Get VLANId and TPId for Interface(%s) \n", __FUNCTION__, pEntry->Alias));
     }
