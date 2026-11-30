@@ -1096,11 +1096,13 @@ static ANSC_STATUS EthLink_TriggerVlanRefresh(PDML_ETHERNET pEntry )
     strncpy(VlanCfg.L2Interface, pEntry->BaseInterface, sizeof(VlanCfg.L2Interface) - 1);
     VlanCfg.VLANId = 0;
     VlanCfg.TPId   = 0;
+    int vlanId = 0;
     ULONG TPId = 0;
     if (EthLink_GetVlanIdAndTPId(pEntry, &VlanCfg.VLANId, &TPId) == ANSC_STATUS_FAILURE)
     {
         CcspTraceError(("%s Failed to Get VLANId and TPId for Interface(%s) \n", __FUNCTION__, pEntry->Alias));
     }
+    VlanCfg.VLANId = vlanId;
     VlanCfg.TPId = (UINT)TPId;
 
     /* TODO: Retry add making if DM gert fails. 
