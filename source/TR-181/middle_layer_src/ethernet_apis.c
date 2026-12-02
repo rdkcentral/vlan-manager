@@ -1129,7 +1129,7 @@ static ANSC_STATUS EthLink_TriggerVlanRefresh(PDML_ETHERNET pEntry )
     //Get status of VLAN link
     while(iIterator < 10)
     {
-        char interface_name[IF_NAMESIZE] = {0};
+        char interface_name[70] = {0};
 
         snprintf(interface_name, sizeof(interface_name), "%s", pEntry->Name);
 
@@ -1284,7 +1284,7 @@ static ANSC_STATUS EthLink_GetUnTaggedVlanInterfaceStatus(const char *iface, eth
 
 static ANSC_STATUS EthLink_GetVlanIdAndTPId(const PDML_ETHERNET pEntry, INT *pVlanId, ULONG *pTPId)
 {
-    INT VLANInstance = -1;
+    ULONG VLANInstance = -1;
     ULONG VlanCount = 0;
     ANSC_HANDLE pNewEntry = NULL;
     CHAR BaseInterface[64] = {0};
@@ -1312,7 +1312,7 @@ static ANSC_STATUS EthLink_GetVlanIdAndTPId(const PDML_ETHERNET pEntry, INT *pVl
     }
 
     //Get VLAN Term.
-    CcspTraceInfo(("%s VLANInstance=%d \n", __FUNCTION__, VLANInstance));
+    CcspTraceInfo(("%s VLANInstance=%lu \n", __FUNCTION__, VLANInstance));
     if ((-1 == VLANInstance) || (pNewEntry == NULL))
     {
         CcspTraceError(("%s Failed to get VLAN Instance \n", __FUNCTION__));
@@ -1346,7 +1346,7 @@ ANSC_STATUS EthLink_GetMacAddr( PDML_ETHERNET pEntry )
 
     if (!pEntry || pEntry->InstanceNumber <= 0)
     {
-        CcspTraceError(("%s-%d: Failed to get Mac Address, EthLinkInstance=%ld ", __FUNCTION__, __LINE__, pEntry->InstanceNumber));
+        CcspTraceError(("%s-%d: Failed to get Mac Address, EthLinkInstance=%lu ", __FUNCTION__, __LINE__, pEntry->InstanceNumber));
         return ANSC_STATUS_FAILURE;
     }
 

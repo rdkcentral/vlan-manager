@@ -214,7 +214,7 @@ Vlan_GetStatus
 static ANSC_STATUS Vlan_SetEthLink(PDML_VLAN pEntry, BOOL enable, BOOL PriTag)
 {
     INT iEthLinkInstance = -1;
-    INT EthLinkInstance = -1;
+    ULONG EthLinkInstance = -1;
     ANSC_HANDLE pNewEntry = NULL;
 
 
@@ -425,7 +425,7 @@ void * Vlan_Disable(void *Arg)
 static ANSC_STATUS Vlan_GetEthLinkMacOffSet(PDML_VLAN pEntry, int* pOffSet)
 {
     INT iEthLinkInstance = -1;
-    INT EthLinkInstance = -1;
+    ULONG EthLinkInstance = -1;
     ANSC_HANDLE pNewEntry = NULL;
 
 

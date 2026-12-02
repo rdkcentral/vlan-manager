@@ -818,7 +818,7 @@ Vlan_Rollback
         AnscCopyString( p_Vlan->Alias, p_Vlan->Alias );
 
      DML_VLAN_INIT(p_Vlan);
-    _ansc_sprintf(p_Vlan->Name, "vlan%ld", p_Vlan->InstanceNumber);
+    _ansc_sprintf(p_Vlan->Name, "vlan%lu", p_Vlan->InstanceNumber);
 
     return returnStatus;
 }
