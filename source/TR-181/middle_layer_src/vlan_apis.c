@@ -39,6 +39,7 @@
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <net/if.h>
+#include <stdio.h>
 #include "vlan_mgr_apis.h"
 #include "vlan_apis.h"
 #include "vlan_internal.h"
@@ -217,6 +218,7 @@ static ANSC_STATUS Vlan_SetEthLink(PDML_VLAN pEntry, BOOL enable, BOOL PriTag)
     INT EthLinkInstance = -1;
     ANSC_HANDLE pNewEntry = NULL;
 
+    printf("Test coverity workflow %s");
 
     if (NULL == pEntry)
     {
