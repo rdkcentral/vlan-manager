@@ -48,6 +48,7 @@
 **********************************************************************************/
 
 #include <syscfg/syscfg.h>
+#include <stdio.h>
 
 #ifdef __GNUC__
 #ifndef _BUILD_ANDROID
