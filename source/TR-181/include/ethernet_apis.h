@@ -69,7 +69,7 @@ extern ANSC_HANDLE bus_handle;
 //PAM
 #define RDKB_PAM_COMPONENT_NAME           "eRT.com.cisco.spvtg.ccsp.pam"
 #define RDKB_PAM_DBUS_PATH                "/com/cisco/spvtg/ccsp/pam"
-#define PAM_BASE_MAC_ADDRESS              "Device.DeviceInfo.X_CISCO_COM_BaseMacAddress"
+#define PAM_BASE_MAC_ADDRESS              "Device.Ethernet.Interface.1.MACAddress"
 
 /***********************************
     Actual definition declaration
