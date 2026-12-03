@@ -48,6 +48,9 @@
 **********************************************************************************/
 
 #include <syscfg/syscfg.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #ifdef __GNUC__
 #ifndef _BUILD_ANDROID
@@ -242,6 +245,7 @@ int main(int argc, char* argv[])
     int                             idx = 0;
 	char                            cmd[1024]          = {0};
     FILE                           *fd                 = NULL;
+    int                             pidFd              = -1;
 
     char *subSys            = NULL;  
     DmErr_t    err;
@@ -250,7 +254,22 @@ int main(int argc, char* argv[])
     {
         if ( (strcmp(argv[idx], "-subsys") == 0) )
         {
-            AnscCopyString(g_Subsystem, argv[idx+1]);
+           int subsystemLength;
+
+           if (idx + 1 >= argc || strcmp(argv[idx + 1], "-c") == 0 ||
+               strcmp(argv[idx + 1], "-subsys") == 0)
+           {
+               CcspTraceError(("%s: Missing value for -subsys\n", __FUNCTION__));
+               return 1;
+           }
+
+           subsystemLength = snprintf(g_Subsystem, sizeof(g_Subsystem), "%s", argv[idx + 1]);
+           if (subsystemLength < 0 || subsystemLength >= (int)sizeof(g_Subsystem))
+           {
+               CcspTraceError(("%s: Subsystem value exceeds maximum length\n", __FUNCTION__));
+               return 1;
+           }
+           idx++;
         }
         else if ( strcmp(argv[idx], "-c") == 0 )
         {
@@ -271,18 +290,30 @@ int main(int argc, char* argv[])
         daemonize();
     }
 
-    fd = fopen("/var/tmp/vlanmanager.pid", "w+");
-    if ( !fd )
+    pidFd = open("/var/tmp/vlanmanager.pid", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, S_IRUSR | S_IWUSR);
+    if ( pidFd < 0 )
     {
         CcspTraceError(("Create /var/tmp/vlanmanager.pid error. \n"));
         return 1;
     }
-    else
+    if ( fchmod(pidFd, S_IRUSR | S_IWUSR) < 0 )
     {
-        sprintf(cmd, "%d", getpid());
-        fputs(cmd, fd);
-        fclose(fd);
+        close(pidFd);
+        CcspTraceError(("Restrict /var/tmp/vlanmanager.pid permissions error. \n"));
+        return 1;
     }
+
+    fd = fdopen(pidFd, "w");
+    if ( !fd )
+    {
+        close(pidFd);
+        CcspTraceError(("Open /var/tmp/vlanmanager.pid stream error. \n"));
+        return 1;
+    }
+
+    sprintf(cmd, "%d", getpid());
+    fputs(cmd, fd);
+    fclose(fd);
 
 #ifdef INCLUDE_BREAKPAD
     breakpad_ExceptionHandler();
