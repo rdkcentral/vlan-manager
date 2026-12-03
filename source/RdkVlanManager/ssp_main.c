@@ -275,7 +275,7 @@ int main(int argc, char* argv[])
         daemonize();
     }
 
-    pidFd = open("/var/tmp/vlanmanager.pid", O_WRONLY | O_CREAT | O_TRUNC, S_IRUSR | S_IWUSR);
+    pidFd = open("/var/tmp/vlanmanager.pid", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, S_IRUSR | S_IWUSR);
     if ( pidFd < 0 )
     {
         CcspTraceError(("Create /var/tmp/vlanmanager.pid error. \n"));
