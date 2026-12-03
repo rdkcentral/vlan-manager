@@ -256,7 +256,8 @@ int main(int argc, char* argv[])
         {
            int subsystemLength;
 
-           if (idx + 1 >= argc)
+           if (idx + 1 >= argc || strcmp(argv[idx + 1], "-c") == 0 ||
+               strcmp(argv[idx + 1], "-subsys") == 0)
            {
                CcspTraceError(("%s: Missing value for -subsys\n", __FUNCTION__));
                return 1;
