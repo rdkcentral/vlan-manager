@@ -254,7 +254,21 @@ int main(int argc, char* argv[])
     {
         if ( (strcmp(argv[idx], "-subsys") == 0) )
         {
-            AnscCopyString(g_Subsystem, argv[idx+1]);
+           int subsystemLength;
+
+           if (idx + 1 >= argc)
+           {
+               CcspTraceError(("%s: Missing value for -subsys\n", __FUNCTION__));
+               return 1;
+           }
+
+           subsystemLength = snprintf(g_Subsystem, sizeof(g_Subsystem), "%s", argv[idx + 1]);
+           if (subsystemLength < 0 || subsystemLength >= (int)sizeof(g_Subsystem))
+           {
+               CcspTraceError(("%s: Subsystem value exceeds maximum length\n", __FUNCTION__));
+               return 1;
+           }
+           idx++;
         }
         else if ( strcmp(argv[idx], "-c") == 0 )
         {
