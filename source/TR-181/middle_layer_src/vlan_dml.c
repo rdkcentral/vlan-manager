@@ -814,7 +814,7 @@ Vlan_Rollback
     ANSC_STATUS                returnStatus  = ANSC_STATUS_SUCCESS;
     PDML_VLAN                  p_Vlan        = (PDML_VLAN   )hInsContext;
 
-    if ( p_Vlan->Alias )
+    if ( p_Vlan->Alias[0] )
         AnscCopyString( p_Vlan->Alias, p_Vlan->Alias );
 
      DML_VLAN_INIT(p_Vlan);
