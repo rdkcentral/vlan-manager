@@ -1082,6 +1082,7 @@ static ANSC_STATUS EthLink_TriggerVlanRefresh(PDML_ETHERNET pEntry )
     ethernet_link_status_e status = ETH_IF_DOWN;
     vlan_configuration_t VlanCfg = {0};
     INT iIterator = 0;
+    ULONG ulTPId = 0;
 
     if (pEntry == NULL)
     {
@@ -1096,10 +1097,11 @@ static ANSC_STATUS EthLink_TriggerVlanRefresh(PDML_ETHERNET pEntry )
     strncpy(VlanCfg.L2Interface, pEntry->BaseInterface, sizeof(VlanCfg.L2Interface) - 1);
     VlanCfg.VLANId = 0;
     VlanCfg.TPId   = 0;
-    if (EthLink_GetVlanIdAndTPId(pEntry, &VlanCfg.VLANId, (PULONG)&VlanCfg.TPId) == ANSC_STATUS_FAILURE)
+    if (EthLink_GetVlanIdAndTPId(pEntry, &VlanCfg.VLANId, &ulTPId) == ANSC_STATUS_FAILURE)
     {
         CcspTraceError(("%s Failed to Get VLANId and TPId for Interface(%s) \n", __FUNCTION__, pEntry->Alias));
     }
+    VlanCfg.TPId = (unsigned int)ulTPId;
 
     /* TODO: Retry add making if DM gert fails. 
      * Currently we continue to create VLAN link, if Marking get fails to avoid WAN failure.
@@ -1129,7 +1131,7 @@ static ANSC_STATUS EthLink_TriggerVlanRefresh(PDML_ETHERNET pEntry )
     //Get status of VLAN link
     while(iIterator < 10)
     {
-        char interface_name[70] = {0};
+        char interface_name[64] = {0};
 
         snprintf(interface_name, sizeof(interface_name), "%s", pEntry->Name);
 
@@ -1284,7 +1286,7 @@ static ANSC_STATUS EthLink_GetUnTaggedVlanInterfaceStatus(const char *iface, eth
 
 static ANSC_STATUS EthLink_GetVlanIdAndTPId(const PDML_ETHERNET pEntry, INT *pVlanId, ULONG *pTPId)
 {
-    ULONG VLANInstance = -1;
+    ULONG VLANInstance = 0;
     ULONG VlanCount = 0;
     ANSC_HANDLE pNewEntry = NULL;
     CHAR BaseInterface[64] = {0};
@@ -1313,7 +1315,7 @@ static ANSC_STATUS EthLink_GetVlanIdAndTPId(const PDML_ETHERNET pEntry, INT *pVl
 
     //Get VLAN Term.
     CcspTraceInfo(("%s VLANInstance=%lu \n", __FUNCTION__, VLANInstance));
-    if ((-1 == VLANInstance) || (pNewEntry == NULL))
+    if ((0 == VLANInstance) || (pNewEntry == NULL))
     {
         CcspTraceError(("%s Failed to get VLAN Instance \n", __FUNCTION__));
         return ANSC_STATUS_FAILURE;

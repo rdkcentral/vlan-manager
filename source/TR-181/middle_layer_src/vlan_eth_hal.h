@@ -112,7 +112,7 @@
 
 typedef struct _VLAN_SKB_CONFIG
 {
-     char alias[300]; /* Indicates DATA or VOICE */
+     char alias[64]; /* Indicates DATA or VOICE */
      unsigned int skbMark;  /* SKB Marking Value. */
      unsigned int skbPort; /* SKB Marking Port */
      unsigned int skbEthPriorityMark; /* SKB Ethernet Priority. */
