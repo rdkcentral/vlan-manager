@@ -179,7 +179,7 @@ Vlan_GetEntry
     PDATAMODEL_VLAN             pVLAN       = (PDATAMODEL_VLAN)g_pBEManager->hVLAN;
     PDML_VLAN          pVlanTrm = NULL;
 
-    if ( pVLAN->VlanTer && nIndex < pVLAN->ulVlantrInstanceNumber )
+    if ( pVLAN && pVLAN->VlanTer && nIndex < pVLAN->ulVlantrInstanceNumber )
     {
         pVlanTrm = pVLAN->VlanTer+nIndex;
         *pInsNumber = pVlanTrm->InstanceNumber;
