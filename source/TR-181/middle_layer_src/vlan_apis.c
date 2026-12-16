@@ -214,7 +214,7 @@ Vlan_GetStatus
 static ANSC_STATUS Vlan_SetEthLink(PDML_VLAN pEntry, BOOL enable, BOOL PriTag)
 {
     INT iEthLinkInstance = -1;
-    INT EthLinkInstance = -1;
+    ULONG EthLinkInstance = 0;
     ANSC_HANDLE pNewEntry = NULL;
 
 
@@ -425,7 +425,7 @@ void * Vlan_Disable(void *Arg)
 static ANSC_STATUS Vlan_GetEthLinkMacOffSet(PDML_VLAN pEntry, int* pOffSet)
 {
     INT iEthLinkInstance = -1;
-    INT EthLinkInstance = -1;
+    ULONG EthLinkInstance = 0;
     ANSC_HANDLE pNewEntry = NULL;
 
 
@@ -577,7 +577,8 @@ static ANSC_STATUS Vlan_CreateTaggedInterface(PDML_VLAN pEntry)
     VlanCfg.TPId   = pEntry->TPId;
 
     {
-        INT iEthLinkInstance = -1, EthLinkInstance = -1;
+        INT iEthLinkInstance = -1;
+        ULONG EthLinkInstance = 0;
         if (strlen(pEntry->LowerLayers) > 0)
             sscanf(pEntry->LowerLayers, "Device.X_RDK_Ethernet.Link.%d", &iEthLinkInstance);
         PDML_ETHERNET pEthLink = (iEthLinkInstance > 0) ?
@@ -629,7 +630,8 @@ static ANSC_STATUS Vlan_CreateTaggedInterface(PDML_VLAN pEntry)
     strncpy(VlanCfg.L3Interface, pEntry->Name, sizeof(VlanCfg.L3Interface) - 1);
     VlanCfg.VLANId = pEntry->VLANId;
     {
-        INT iEthLinkInstance = -1, EthLinkInstance = -1;
+        INT iEthLinkInstance = -1;
+        ULONG EthLinkInstance = 0;
         if (strlen(pEntry->LowerLayers) > 0)
             sscanf(pEntry->LowerLayers, "Device.X_RDK_Ethernet.Link.%d", &iEthLinkInstance);
         PDML_ETHERNET pEthLink = (iEthLinkInstance > 0) ?

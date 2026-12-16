@@ -38,6 +38,7 @@
 #include "vlan_mgr_apis.h"
 #include "ssp_global.h"
 #include "secure_wrapper.h"
+#include "ccsp_psm_helper.h"
 #include "ethernet_apis.h"
 
 /* * Telemetry Markers */
