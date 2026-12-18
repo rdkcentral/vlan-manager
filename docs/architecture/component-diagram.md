@@ -1,206 +1,188 @@
 # VLAN Manager Architecture
 
-## Component Overview
+## 1. Overview
 
-VLAN Manager is the RDK-B data model provider for VLAN interfaces. It is structured as a layered system: a process management layer (SSP), a TR-181 data model layer (DML) with its API and internal modules, and a platform layer that creates VLAN interfaces either through a JSON HAL server or through Linux networking commands.
+VLAN Manager is an RDK-B component that owns two TR-181 subtrees:
 
----
+- `Device.X_RDK_Ethernet.VLANTermination.{i}.` – tagged VLAN interfaces.
+- `Device.X_RDK_Ethernet.Link.{i}.` – untagged links and per-link egress priority markings.
 
-## System Context
+It creates and deletes the Linux interfaces (through `ip link` or a JSON HAL server) and tells WAN Manager when a VLAN interface goes `Up` or `Down`.
 
-This diagram shows VLAN Manager as a black box and its relationships with external systems.
+VLAN Manager has no state machine and no network monitor. Interface status is read on demand from the kernel (`ioctl(SIOCGIFFLAGS)`, `IFF_RUNNING`), and WAN Manager is notified by a bus write.
 
 ```mermaid
-graph TB
-    subgraph Platform["RDK-B Platform"]
-        VLAN["VLAN Manager"]
-    end
-
-    subgraph HW["Hardware Layer"]
-        HAL_SRV["JSON HAL Server"]
-        ETH["Base Ethernet Interface"]
-    end
-
-    subgraph Network["Network Management"]
-        WAN["WAN Component"]
-    end
-
-    subgraph Infra["Platform Infrastructure"]
-        CCSP_BUS["Message Bus\n(D-Bus)"]
-        PSM["PSM\n(persistent storage)"]
-        SYSTEMD["systemd"]
-    end
-
-    VLAN <-->|"JSON RPC (setParameters, getParameters)"| HAL_SRV
-    HAL_SRV --- ETH
-    VLAN <-->|"CCSP: VlanStatus"| WAN
-    VLAN <-->|"data model access,\ncomponent registration"| CCSP_BUS
-    VLAN -->|"read at startup"| PSM
-    VLAN -->|"sd_notify READY=1"| SYSTEMD
+graph LR
+    WAN["WAN Manager"] -->|"sets Enable, X_RDK_Refresh"| VLAN["VLAN Manager"]
+    VLAN -->|"VlanStatus Up/Down"| WAN
+    VLAN -->|"reads Marking table"| WAN
+    VLAN -->|"ip link or JSON HAL"| NET["Linux interfaces"]
 ```
 
-### External Dependencies
-
-| System                  | Interface                          | Notes                                                                   |
-| ----------------------- | ---------------------------------- | ----------------------------------------------------------------------- |
-| JSON HAL Server         | JSON RPC over TCP (`server_port`)  | Used when the HAL mode is enabled. Vendor-supplied                      |
-| WAN component           | CCSP bus (`DmlEthSetParamValues`)  | Receives `<path>.VlanStatus` values `Up` and `Down`                     |
-| Message Bus             | D-Bus (local)                      | Required for data model access by other components                      |
-| PSM                     | PSM record query                   | Read at startup for `dmsb.vlanmanager.*` and `dmsb.vlanmanager.cfg.*`   |
-| Linux networking        | `ip link`, `ioctl`                 | Used for VLAN creation and status when the HAL mode is not enabled      |
-| systemd                 | `sd_notify`                        | Optional; requires the `--enable-notify` build option                   |
-
 ---
 
-## High-Level Architecture
+## 2. Layers
 
 ```mermaid
 graph TB
-    subgraph ExternalBus["External: Message Bus"]
-        CCSP_BUS["Message Bus (D-Bus)"]
+    BUS["CCSP message bus"]
+
+    subgraph SSP["SSP (source/RdkVlanManager)"]
+        MAIN["ssp_main.c<br/>process, bus engage"]
+        ACT["ssp_action.c<br/>register component and data model"]
     end
 
-    subgraph ExternalHW["External: Hardware Layer"]
-        HAL_SERVER["JSON HAL Server"]
+    subgraph DML["Data model (source/TR-181/middle_layer_src)"]
+        PLUG["plugin_main.c / plugin_main_apis.c<br/>VlanManager_Init, BackEndManager"]
+        VDML["vlan_dml.c"]
+        EDML["ethernet_dml.c"]
+        VINT["vlan_internal.c<br/>PSM load"]
+        EINT["ethernet_internal.c<br/>PSM load"]
     end
 
-    subgraph ExternalWAN["External: Network Management"]
-        WAN["WAN Component\n(CCSP bus)"]
+    subgraph API["Backend APIs"]
+        VAPI["vlan_apis.c<br/>Vlan_Enable / Vlan_Disable"]
+        EAPI["ethernet_apis.c<br/>EthLink_Enable / Disable / Refresh<br/>WAN Manager access"]
     end
 
-    subgraph SSP["Process Layer (source/RdkVlanManager)"]
-        MAIN["ssp_main.c\nmain() / daemonize()"]
-        ACTION["ssp_action.c\nssp_create() / ssp_engage()"]
-        MBI["ssp_messagebus_interface.c"]
+    subgraph PLAT["Platform"]
+        HALC["vlan_eth_hal.c<br/>JSON HAL client"]
+        IP["ip link"]
     end
 
-    subgraph DML["TR-181 DML Layer"]
-        PLUGIN["plugin_main.c\nVlanManager_Init()"]
-        VDML["vlan_dml.c\nVLANTermination handlers"]
-        EDML["ethernet_dml.c\nLink handlers"]
-    end
-
-    subgraph API["Middle Layer APIs"]
-        VAPI["vlan_apis.c\nVlan_Enable / Vlan_Disable"]
-        EAPI["ethernet_apis.c\nEthLink_Enable / EthLink_Disable"]
-        VINT["vlan_internal.c\nPSM initialisation"]
-        EINT["ethernet_internal.c"]
-    end
-
-    subgraph HAL["Platform Abstraction"]
-        VHAL["vlan_eth_hal.c\nJSON HAL client"]
-        IPLINK["ip link\n(non-HAL mode)"]
-    end
-
-    CCSP_BUS <--> MBI
-    MBI --> MAIN
-    MAIN --> ACTION
-    ACTION --> PLUGIN
-    PLUGIN --> VDML
-    PLUGIN --> EDML
-    PLUGIN --> VINT
-    PLUGIN --> EINT
+    BUS <--> MAIN
+    MAIN --> ACT
+    ACT --> PLUG
+    PLUG --> VINT
+    PLUG --> EINT
+    BUS <--> VDML
+    BUS <--> EDML
     VDML --> VAPI
     EDML --> EAPI
-    VAPI --> EAPI
-    VAPI --> VHAL
-    EAPI --> VHAL
-    VAPI --> IPLINK
-    EAPI --> IPLINK
-    VHAL <-->|"JSON RPC"| HAL_SERVER
-    EAPI -->|"VlanStatus"| WAN
+    VAPI -->|"sets Link.PriorityTagging / Enable"| EDML
+    VAPI --> HALC
+    VAPI --> IP
+    EAPI --> HALC
+    EAPI --> IP
 ```
 
----
+| Layer        | Responsibility                                                                                          |
+| ------------ | ------------------------------------------------------------------------------------------------------- |
+| SSP          | Daemon lifecycle, bus connection, component registration. See [ssp.md](../components/ssp.md).           |
+| Data model   | TR-181 get/set handlers and PSM load. See [data-model-layer.md](../components/data-model-layer.md).    |
+| Backend APIs | Interface create/delete, status polling, marking, WAN Manager notification. See [vlan-termination.md](../components/vlan-termination.md) and [eth-link.md](../components/eth-link.md). |
+| Platform     | JSON HAL client or `ip link`. See [hal-abstraction.md](../components/hal-abstraction.md).               |
 
-## Component Responsibilities
-
-### Process Layer (`source/RdkVlanManager/`)
-
-- Process entry point, daemon mode, PID file, and readiness marker.
-- CCSP message bus engagement and component registration.
-- Data model registration with the CCSP framework.
-
-### DML Layer (`source/TR-181/middle_layer_src/`)
-
-- `plugin_main.c` provides `VlanManager_Init()`, which the SSP layer uses as the library initialisation callback.
-- `vlan_dml.c` implements `Device.X_RDK_Ethernet.VLANTermination.*` get and set handlers.
-- `ethernet_dml.c` implements `Device.X_RDK_Ethernet.Link.*` get and set handlers.
-- `vlan_internal.c` and `ethernet_internal.c` load persisted configuration at startup.
-
-### API Layer
-
-- `vlan_apis.c` creates and removes tagged VLAN interfaces and polls their status.
-- `ethernet_apis.c` creates and removes untagged VLAN links, manages marking tables, runs the refresh path, and sends VLAN status to the WAN component.
-
-### Platform Abstraction
-
-- `vlan_eth_hal.c` is the JSON HAL client. It is compiled only when `VLAN_MANAGER_HAL_ENABLED` is defined.
-- In non-HAL mode, interface operations use `ip link` commands.
+Key dependency: `Vlan_Enable` and `Vlan_Disable` drive the `Link` instance named in `LowerLayers` (`Device.X_RDK_Ethernet.Link.<n>`) by calling the `Link` set handlers directly. A `VLANTermination` therefore needs a valid `LowerLayers` to work.
 
 ---
 
-## Threading Model
+## 3. Threads
 
-The SSP main thread handles message bus callbacks and the daemon loop. Parameter set handlers run in the caller's context, except where noted below.
+| Context                               | Created by                                                                   | Notes                                                                                   |
+| ------------------------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| SSP main thread                       | process start                                                                | Engages the bus, then sleeps in a 30 s loop (reads stdin with `-c`).                    |
+| `Vlan_Enable` / `Vlan_Disable` thread | `Vlan_SetParamBoolValue` (`pthread_create`, the thread detaches itself)      | One per `Enable` change. Serialised by the recursive mutex `vlan_access_mutex`.         |
+| `EthLink_RefreshHandleThread`         | `EthLink_SetParamBoolValue`, `X_RDK_Refresh=true` on an enabled Link         | Detached. Not covered by `vlan_access_mutex`.                                           |
+| `Link.Enable` handling                | Link set handler                                                             | Runs inline in the calling thread. When called from `Vlan_Enable`, that is the `Vlan_Enable` thread. |
 
-| Operation                                      | Execution context                                 | Synchronisation                       |
-| ---------------------------------------------- | ------------------------------------------------- | ------------------------------------- |
-| Message bus callbacks and parameter handlers   | SSP main thread                                   | CCSP framework                        |
-| `Enable` on `VLANTermination` (`Vlan_Enable`)  | Detached `pthread` running `Vlan_Enable`          | Recursive mutex `vlan_access_mutex`   |
-| `Enable` on `VLANTermination` (`Vlan_Disable`) | Detached `pthread` running `Vlan_Disable`         | Recursive mutex `vlan_access_mutex`   |
-| `Enable` on `Link` (`EthLink_Enable`/`Disable`) | Synchronous, in the set handler                   | None in this path                     |
-| `X_RDK_Refresh` on `Link`                      | Detached `pthread` (`EthLink_RefreshHandleThread`) | None in this path                     |
-
-The mutex is initialised by `VLAN_InitMutex()` at startup and destroyed by `VLAN_DelMutex()` at shutdown.
+The mutex is created by `VLAN_InitMutex()` in `main()` and destroyed by `VLAN_DelMutex()`.
 
 ---
 
-## Message Flow
+## 4. Execution flows
 
-### Enable a VLAN Interface (VLANTermination)
+### 4.1 Tagged VLAN enable (`VLANTermination.Enable = true`, `VLANID > 0`)
 
 ```mermaid
 sequenceDiagram
-    participant C as CCSP Client
+    participant C as Bus client
     participant D as vlan_dml.c
-    participant T as Enable Thread
-    participant A as vlan_apis.c
-    participant H as vlan_eth_hal.c
-    participant W as WAN Component
+    participant T as Vlan_Enable thread
+    participant L as Link handler / EthLink_Enable
+    participant W as WAN Manager
+    participant P as HAL or ip link
 
-    C->>D: Set Enable = true
-    D->>T: pthread_create (Vlan_Enable)
-    T->>A: Vlan_Enable
-    alt HAL mode
-        A->>H: vlan_eth_hal_createInterface
-        H-->>A: result
-    else non-HAL mode
-        A->>A: ip link add ... type vlan id <VLANId>
+    C->>D: Set Enable=true
+    D->>T: pthread_create(Vlan_Enable)
+    D-->>C: TRUE (returns immediately)
+    T->>T: lock vlan_access_mutex
+    T->>L: Link.PriorityTagging=true, Link.Enable=true (Link from LowerLayers)
+    L->>W: get Marking table
+    W-->>L: marking entries
+    Note over L: PriorityTagging=true, so no untagged interface is created
+    T->>P: HAL: delete (unless NotPresent/Error), then create tagged interface<br/>ip link: add type vlan, set up, set MAC
+    loop up to 10 times, 2 s apart
+        T->>T: read IFF_RUNNING
     end
-    A->>A: Poll interface status (up to 10 attempts, 2 s apart)
-    A->>W: VlanStatus = Up
+    T->>W: set VlanStatus=Up
+    T->>T: LastChange=uptime, Status=Up, unlock
 ```
 
-### Disable a VLAN Interface
+If `VLANID` is `0` or less, `Vlan_Enable` only calls the Link handlers with `PriorityTagging=false`. `EthLink_Enable` then creates the untagged interface (see [eth-link.md](../components/eth-link.md)).
 
-The disable path reverses the enable path. It removes the interface and sends `VlanStatus = Down` to the WAN component.
+### 4.2 Tagged VLAN disable
 
-### Untagged Link (Link)
+1. `Vlan_Disable` thread locks the mutex.
+2. Sets `Link.Enable=false`, then `Link.PriorityTagging=false`. `EthLink_Disable` frees the marking table.
+3. Deletes the tagged interface (HAL delete, or `ip link delete`).
+4. Sets `Status=Down` and writes `VlanStatus=Down` to WAN Manager.
 
-When `Enable` is set on a Link, the set handler calls `EthLink_Enable` or `EthLink_Disable` directly. For `PriorityTagging` set to `false`, `EthLink_Enable` creates the untagged VLAN interface, polls its status, then sends `VlanStatus = Up`. `EthLink_Disable` deletes the interface and sends `VlanStatus = Down`.
+### 4.3 Link refresh (`Link.X_RDK_Refresh = true`)
 
-Setting `X_RDK_Refresh` to `true` on an enabled Link starts `EthLink_RefreshHandleThread`. This thread refreshes the marking table, triggers the VLAN refresh, and sends `VlanStatus = Up` when the interface is up.
+```mermaid
+sequenceDiagram
+    participant C as Bus client
+    participant E as ethernet_dml.c
+    participant R as Refresh thread
+    participant W as WAN Manager
+    participant P as HAL or ip link
+
+    C->>E: Set X_RDK_Refresh=true (Link enabled)
+    E->>R: pthread_create(EthLink_RefreshHandleThread)
+    R->>W: get Marking table, rebuild Link.X_RDK_Marking
+    R->>R: look up VLANID and TPID of the matching VLANTermination
+    R->>P: HAL: setParameters (markings)<br/>ip link: set type vlan egress-qos-map
+    loop up to 10 times, 2 s apart
+        R->>R: read IFF_RUNNING
+    end
+    R->>W: set VlanStatus=Up
+```
 
 ---
 
-## Build Variants
+## 5. Interaction with other components
 
-| Build option or macro          | Effect                                                                         |
-| ------------------------------ | ------------------------------------------------------------------------------ |
-| `--enable-notify`              | Defines `ENABLE_SD_NOTIFY`. Enables `sd_notify READY=1` at startup             |
-| `VLAN_MANAGER_HAL_ENABLED`     | Compiles `vlan_eth_hal.c` calls. Interface operations go through the JSON HAL  |
-| `COMCAST_VLAN_HAL_ENABLED`     | Selects the bridge-based untagged path (`EthLink_CreateBridgeInterface`) in `ethernet_apis.c` |
-| Neither HAL macro defined      | Interface operations use `ip link` commands                                    |
+How a WAN agent talks to WAN Manager is described in the WAN Manager documentation. Only the VLAN Manager side is listed here.
 
-`VLAN_MANAGER_HAL_ENABLED` is not set by `configure.ac`. It must be supplied by the platform build.
+| Peer            | Direction       | What                                                                                                   | Code                                                    |
+| --------------- | --------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| WAN Manager     | WAN → VLAN Mgr  | Sets `Enable` on `VLANTermination` / `Link`, and `X_RDK_Refresh`                                       | `vlan_dml.c`, `ethernet_dml.c`                          |
+| WAN Manager     | VLAN Mgr → WAN  | Sets `<Path>.VlanStatus` to `Up` / `Down`. `<Path>` is the `path` PSM key of the instance              | `EthLink_SendVirtualIfaceVlanStatus`                    |
+| WAN Manager     | VLAN Mgr ← WAN  | Reads the `Marking` table of the matching WAN interface. The index is found by comparing the Link alias with PSM `dmsb.wanmanager.if.<i>.Name` | `EthLink_AddMarking`, `EthLink_GetActiveWanInterfaces` |
+| PSM             | read            | Saved instances at startup (see [configuration-guide.md](../configuration-guide.md))                   | `vlan_internal.c`, `ethernet_internal.c`                |
+| PAM             | read            | `Device.DeviceInfo.X_CISCO_COM_BaseMacAddress`, used for the untagged link MAC                         | `EthLink_GetMacAddr`                                    |
+| `platform_hal`  | call            | `platform_hal_GetBaseMacAddress`, used for the tagged interface MAC (non-HAL mode)                     | `Vlan_SetMacAddr`                                       |
+| JSON HAL server | request / reply | `setParameters` over TCP. See [hal-abstraction.md](../components/hal-abstraction.md)                   | `vlan_eth_hal.c`                                        |
+| sysevent        | open / read     | `EthLink_Init` opens a sysevent connection; `FEATURE_MAPT` reads `wan_ifname`                          | `ethernet_apis.c`, `vlan_apis.c`                        |
+| systemd         | notify          | `sd_notify READY=1` when built with `ENABLE_SD_NOTIFY`                                                 | `ssp_main.c`                                            |
+
+WAN Manager is addressed as `eRT.com.cisco.spvtg.ccsp.wanmanager` at `/com/cisco/spvtg/ccsp/wanmanager`. The marking table path depends on `WAN_MANAGER_UNIFICATION_ENABLED`:
+
+| Build                             | Marking table                                        |
+| --------------------------------- | ---------------------------------------------------- |
+| `WAN_MANAGER_UNIFICATION_ENABLED` | `Device.X_RDK_WanManager.Interface.<i>.Marking.`     |
+| not defined                       | `Device.X_RDK_WanManager.CPEInterface.<i>.Marking.`  |
+
+---
+
+## 6. Build variants
+
+Only feature flags that change behaviour are listed.
+
+| Flag                                   | Effect                                                                                                                  |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `VLAN_MANAGER_HAL_ENABLED`             | Interface and marking operations go through the JSON HAL client. Not set by `configure.ac`; the platform build sets it. Without it, `ip link` is used. |
+| `ENABLE_SD_NOTIFY` (`--enable-notify`) | Sends `sd_notify READY=1` after startup.                                                                                |
+| `WAN_MANAGER_UNIFICATION_ENABLED`      | Selects the WAN Manager marking table path (section 5).                                                                 |
+| `FEATURE_MAPT`                         | When disabling a tagged interface that is the WAN interface, unloads `ivi.ko` first.                                    |

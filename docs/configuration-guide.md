@@ -27,11 +27,11 @@ Choose HAL mode when the platform provides a JSON HAL server that implements `ha
 
 Set these preprocessor macros in your platform's build configuration:
 
-| Macro                        | When to Set                                                                     |
-| ---------------------------- | ------------------------------------------------------------------------------- |
-| `VLAN_MANAGER_HAL_ENABLED`   | Platform provides the JSON HAL server. This macro is not set by `configure.ac`. |
-| `ENABLE_SD_NOTIFY`           | Process is managed by systemd with `Type=notify` (`--enable-notify`)            |
-| `_HUB4_PRODUCT_REQ_`         | Platform uses the HUB4 product configuration path in `vlan_internal.c`          |
+| Macro                              | When to Set                                                                     |
+| ---------------------------------- | ------------------------------------------------------------------------------- |
+| `VLAN_MANAGER_HAL_ENABLED`         | Platform provides the JSON HAL server. This macro is not set by `configure.ac`. |
+| `ENABLE_SD_NOTIFY`                 | Process is managed by systemd with `Type=notify` (`--enable-notify`)            |
+| `WAN_MANAGER_UNIFICATION_ENABLED`  | WAN Manager uses the unified `Interface.<i>.Marking.` data model               |
 
 ---
 
@@ -82,7 +82,7 @@ Copy the schema file. The `hal_schema_path` setting in `vlan_manager_conf.json` 
 cat /var/tmp/vlanmanager.pid
 ```
 
-The sentinel file `/tmp/vlanmanager_initialized` is created by `ssp_main.c` after `Cdm_Init` returns successfully.
+The sentinel file `/tmp/vlanmanager_initialized` is created by `ssp_main.c` after `Cdm_Init`.
 
 ---
 
@@ -146,15 +146,14 @@ The client reads the file from `VLAN_JSON_CONF_PATH`, which is `/etc/rdk/conf/vl
 
 ### Build-Time Configuration
 
-| Macro                        | Type         | Default      | Description                                                                                                                           |
-| ---------------------------- | ------------ | ------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `VLAN_MANAGER_HAL_ENABLED`   | preprocessor | Not defined  | When defined, VLAN termination and link operations use the JSON HAL client. When not defined, they use `ip link` commands.            |
-| `COMCAST_VLAN_HAL_ENABLED`   | preprocessor | Not defined  | When defined, the untagged link path calls `EthLink_CreateBridgeInterface` instead of the macvlan path.                               |
-| `ENABLE_SD_NOTIFY`           | preprocessor | Not defined  | When defined, sends `sd_notify(READY=1)` to systemd. Set by `--enable-notify` in `configure.ac`.                                     |
-| `_HUB4_PRODUCT_REQ_`         | preprocessor | Not defined  | When defined, `vlan_internal.c` loads VLAN configuration from the `dmsb.vlanmanager.cfg.*` PSM keys using the router region.       |
-| `_DEBUG`                     | preprocessor | Not defined  | When defined, the SSP process stays in the foreground and does not redirect stdio to `/dev/null`.                                   |
+| Macro                              | Default      | Description                                                                                                              |
+| ---------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `VLAN_MANAGER_HAL_ENABLED`         | Not defined  | VLAN termination and link operations use the JSON HAL client. Otherwise `ip link` commands are used.                      |
+| `ENABLE_SD_NOTIFY`                 | Not defined  | Sends `sd_notify(READY=1)` to systemd. Set by `--enable-notify`.                                                         |
+| `WAN_MANAGER_UNIFICATION_ENABLED`  | Not defined  | WAN Manager marking table path is `Device.X_RDK_WanManager.Interface.<i>.Marking.` instead of `...CPEInterface.<i>.Marking.`. |
+| `FEATURE_MAPT`                     | Not defined  | Unloads `ivi.ko` before the WAN tagged interface is deleted.                                                             |
 
-`--enable-notify` defines `ENABLE_SD_NOTIFY` through `configure.ac`.
+See [architecture/component-diagram.md](architecture/component-diagram.md#6-build-variants).
 
 ### Component Identity Constants
 
@@ -162,9 +161,9 @@ These are defined in `source/RdkVlanManager/ssp_internal.h` and are not runtime-
 
 | Constant                       | Value                                  | Description                         |
 | ------------------------------ | -------------------------------------- | ----------------------------------- |
-| `COMPONENT_ID_VLAN_MANAGER`    | `com.cisco.spvtg.ccsp.vlanmanager`     | CCSP component identifier           |
-| `COMPONENT_NAME_VLAN_MANAGER`  | `com.cisco.spvtg.ccsp.vlanmanager`     | CCSP component name                 |
-| `COMPONENT_VERSION_VLAN_MANAGER` | `1`                                  | CCSP component version              |
+| `COMPONENT_ID_VLAN_MANAGER`    | `com.cisco.spvtg.ccsp.vlanmanager`     | Component identifier                |
+| `COMPONENT_NAME_VLAN_MANAGER`  | `com.cisco.spvtg.ccsp.vlanmanager`     | Component name                      |
+| `COMPONENT_VERSION_VLAN_MANAGER` | `1`                                  | Component version                   |
 | `COMPONENT_PATH_VLAN_MANAGER`  | `/com/cisco/spvtg/ccsp/vlanmanager`    | D-Bus object path                   |
 | `MESSAGE_BUS_CONFIG_FILE`      | `msg_daemon.cfg`                       | CCSP message bus configuration file |
 
@@ -217,45 +216,15 @@ VLAN Manager reads its saved configuration from PSM at startup. The keys are rea
 | `dmsb.ethlink.<n>.baseiface`                  | Base interface of entry `<n>`            |
 | `dmsb.ethlink.<n>.path`                       | Data model path of entry `<n>`           |
 
-The `_HUB4_PRODUCT_REQ_` branch in `vlan_internal.c` uses a separate set of keys: `dmsb.vlanmanager.cfg.count` and `dmsb.vlanmanager.cfg.<n>.{region, vlanid, tpid}`.
+The `_HUB4_PRODUCT_REQ_` branch in `vlan_internal.c` also reads `dmsb.vlanmanager.cfg.count` and `dmsb.vlanmanager.cfg.<n>.{region, vlanid, tpid}` to filter entries by router region.
+
+The `path` key holds the WAN Manager virtual interface path that receives `VlanStatus`. VLAN Manager also reads `dmsb.wanmanager.wanifcount` and `dmsb.wanmanager.if.<i>.Name` (owned by WAN Manager) to match a Link alias to a WAN interface.
 
 ---
 
-## TR-181 Data Model Configuration
+## TR-181 Data Model
 
-The data model is defined in `config/RdkVlanManager.xml`. The file is loaded at startup by the data model registration layer.
-
-### Data Model Namespace
-
-```text
-Device.X_RDK_Ethernet.
-├── Link.{i}.                              (staticTable, max 128)
-│   ├── Enable
-│   ├── Status
-│   ├── Alias
-│   ├── Name
-│   ├── LowerLayers
-│   ├── X_RDK_BaseInterface
-│   ├── MACAddress
-│   ├── MACAddrOffSet
-│   ├── PriorityTagging
-│   ├── X_RDK_Refresh
-│   └── X_RDK_Marking.{i}.                 (dynamicTable, max 128)
-│       ├── SKBPort
-│       └── EthernetPriorityMark
-└── VLANTermination.{i}.                   (staticTable, max 128)
-    ├── Enable
-    ├── Status
-    ├── Alias
-    ├── Name
-    ├── LastChange
-    ├── LowerLayers
-    ├── VLANID
-    ├── TPID
-    └── X_RDK_BaseInterface
-```
-
-For parameter behaviour, see [data-model-layer.md](components/data-model-layer.md), [vlan-termination.md](components/vlan-termination.md), and [eth-link.md](components/eth-link.md).
+The object tree is defined in `config/RdkVlanManager.xml`. Parameters and behaviour are documented in [data-model-layer.md](components/data-model-layer.md).
 
 ---
 
@@ -263,5 +232,5 @@ For parameter behaviour, see [data-model-layer.md](components/data-model-layer.m
 
 - **HAL schema module name.** The schema defines the module as `ethvlanhal`. The example file `hal_schema/example_setParameters.json` uses `vlanhal`. Confirm the name your HAL server expects before deployment.
 - **HAL schema path in the example.** The example file `hal_schema/example_getSchemaResponse_msg.json` shows `/etc/sky/hal_schemas/...`. The configuration file expects `/etc/rdk/schemas/ethlinkvlanterm_hal_schema.json`. Use the configuration file path.
-- **`deleteObject`.** The schema lists a `deleteObject` action and the source defines a matching constant. The current code does not send this request.
+- **`deleteObject`.** The schema lists `deleteObject` and the source defines a matching constant. The current code does not send this request.
 - **`dm_pack_datamodel.c`.** `source/RdkVlanManager/Makefile.am` and `ssp_action.c` reference this file. It is not present in the repository.

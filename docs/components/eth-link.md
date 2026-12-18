@@ -1,150 +1,76 @@
 # Ethernet Link
 
-## Overview
+Manages `Device.X_RDK_Ethernet.Link.{i}.`: one instance is a link on a base interface plus its `X_RDK_Marking` table. `PriorityTagging` decides whether the link creates an untagged interface.
 
-The Ethernet link component manages `Device.X_RDK_Ethernet.Link.{i}.` instances. Each instance represents an untagged VLAN link on a base Ethernet interface, and owns an `X_RDK_Marking` table of egress priority markings. Priority tagging decides whether an untagged VLAN interface is created.
+Code: `ethernet_apis.c` (logic, WAN Manager access), `ethernet_dml.c` (handlers), `ethernet_internal.c` (PSM load), `ethernet_apis.h`.
 
-The implementation is in `source/TR-181/middle_layer_src/ethernet_apis.c`, with parameter handling in `ethernet_dml.c` and PSM loading in `ethernet_internal.c`.
+A Link is normally driven by a `VLANTermination` (see [vlan-termination.md](vlan-termination.md)), but it can also be set directly.
 
 ---
 
-## Architecture
+## How it works
 
 ```mermaid
-graph LR
-    SETE["Set Enable\n(ethernet_dml.c)"]
-    SETR["Set X_RDK_Refresh\n(ethernet_dml.c)"]
-    EN["EthLink_Enable()"]
-    DIS["EthLink_Disable()"]
-    REF["EthLink_RefreshHandleThread\n(detached pthread)"]
-    MARK["Marking table\n(X_RDK_Marking)"]
-    UNTAG["Untagged interface\ncreation"]
-    HAL["vlan_eth_hal.c\n(HAL mode)"]
-    IP["ip link\n(non-HAL mode)"]
-    WAN["WAN component\nVlanStatus"]
-
-    SETE --> EN
-    SETE --> DIS
-    SETR --> REF
-    EN --> MARK
-    EN --> UNTAG
-    DIS --> MARK
-    DIS --> UNTAG
-    REF --> MARK
-    REF --> HAL
-    REF --> IP
-    UNTAG --> HAL
-    UNTAG --> IP
-    EN --> WAN
-    DIS --> WAN
-    REF --> WAN
+flowchart TD
+    EN["EthLink_Enable"] --> M["EthLink_AddMarking<br/>(read WAN Manager Marking table)"]
+    M --> PT{"PriorityTagging == false?"}
+    PT -- no --> DONE["return (markings only)"]
+    PT -- yes --> S["read interface status"]
+    S --> H{"HAL mode and interface exists?"}
+    H -- yes --> DEL["vlan_eth_hal_deleteInterface"]
+    H -- no --> CR
+    DEL --> CR["EthLink_CreateUnTaggedInterface"]
+    CR --> POLL["poll IFF_RUNNING, 10 x 2 s"]
+    POLL -->|"up"| UP["VlanStatus=Up to WAN Manager"]
+    UP --> ST["Status=Up"]
+    POLL --> ST
 ```
 
 ---
 
-## Key Components
-
-### Files
-
-| Type   | Path                                                        |
-| ------ | ----------------------------------------------------------- |
-| Source | `source/TR-181/middle_layer_src/ethernet_apis.c`            |
-| Source | `source/TR-181/middle_layer_src/ethernet_dml.c`             |
-| Source | `source/TR-181/middle_layer_src/ethernet_internal.c`        |
-| Header | `source/TR-181/include/ethernet_apis.h`                     |
-
----
-
-## Core Functions
+## Functions
 
 ### `EthLink_Enable()`
 
-#### Purpose
-
-Enables the link. It adds the marking table and, when `PriorityTagging` is `false`, creates the untagged VLAN interface.
-
-#### Processing
-
-1. Calls `EthLink_AddMarking`. A failure is logged and processing continues without marking.
+1. `EthLink_AddMarking`. On failure it logs and continues without markings (the source has a TODO for a retry).
 2. If `PriorityTagging` is `false`:
-   1. Reads the current status of the untagged interface.
-   2. Calls `EthLink_CreateUnTaggedInterface`.
-   3. Polls the status up to 10 times, with a 2-second wait between attempts.
-   4. Sends `Up` to the WAN component.
-3. Sets `Status` to `Up`.
-
----
+   1. Read the interface status. In HAL mode, delete the interface if it exists.
+   2. `EthLink_CreateUnTaggedInterface`. On failure `Status=Error` and return.
+   3. Poll up to 10 times, 2 s apart. On `IFF_RUNNING`, send `VlanStatus=Up`.
+   4. `Status=Up`.
+3. If `PriorityTagging` is `true`, nothing else is done and `Status` is not changed.
 
 ### `EthLink_Disable()`
 
-#### Purpose
-
-Disables the link. It removes the marking table and, when `PriorityTagging` is `false`, removes the untagged VLAN interface.
-
-#### Processing
-
-1. Calls `EthLink_DeleteMarking`. A failure returns an error.
-2. If `PriorityTagging` is `false`:
-   1. Reads the current status of the untagged interface.
-   2. In HAL mode, deletes the interface with `vlan_eth_hal_deleteInterface`.
-   3. In non-HAL mode, deletes the interface with `EthLink_DeleteUnTaggedInterface`.
-3. Sets `Status` to `Down`.
-4. Sends `Down` to the WAN component.
-
----
+1. `EthLink_DeleteMarking` frees the marking table. Failure returns an error.
+2. If `PriorityTagging` is `false`: delete the untagged interface (HAL: `vlan_eth_hal_deleteInterface`; non-HAL and not `COMCAST_VLAN_HAL_ENABLED`: `ip link set <Name> down` and `ip link delete <Name>`), set `Status=Down`, send `VlanStatus=Down`.
 
 ### `EthLink_CreateUnTaggedInterface()`
 
-#### Purpose
+Builds a `vlan_configuration_t` (VLAN ID `DEFAULT_VLAN_ID` = -1, TPID 0, markings from `EthLink_GetMarking`) and then:
 
-Creates the untagged VLAN interface on the base interface. The method depends on the build.
+- **HAL** (`VLAN_MANAGER_HAL_ENABLED`): `vlan_eth_hal_createInterface`.
+- **`ip link`** (default): delete an existing interface of that name; compute the MAC (`EthLink_GetMacAddr`); `ip link add link <BaseInterface> name <Name> [address <MAC>] type macvlan mode private` (no `address` if the MAC cannot be read); `allmulticast on`, `multicast on`, `mtu 1500`, `up`.
+- **`COMCAST_VLAN_HAL_ENABLED`** (without the HAL macro): calls `EthLink_CreateBridgeInterface`, a platform-specific bridge setup that is not covered here.
 
-#### Processing
+### `EthLink_RefreshHandleThread()` / `EthLink_TriggerVlanRefresh()`
 
-1. **HAL mode** (`VLAN_MANAGER_HAL_ENABLED`): calls `vlan_eth_hal_createInterface` with the link configuration and the default VLAN ID.
-2. **Non-HAL mode**:
-   1. Removes an existing interface with the same name, if one is present (`ip link set ... down` and `ip link delete`).
-   2. Runs `ip link add link <base> name <Name> [address <MAC>] type macvlan mode private`. The MAC address is omitted when it cannot be obtained.
-   3. Sets `allmulticast` and `multicast` on, sets MTU to 1500, and sets the interface `up`.
+Started by `X_RDK_Refresh=true` on an enabled Link.
 
-Other builds that define `COMCAST_VLAN_HAL_ENABLED` call `EthLink_CreateBridgeInterface` instead. The source marks this path as a TODO.
+1. `EthLink_AddMarking` (reload markings from WAN Manager).
+2. `EthLink_GetVlanIdAndTPId`: finds the `VLANTermination` whose `X_RDK_BaseInterface` matches the Link's `BaseInterface` in the first 3 characters, and reads its `VLANID` and `TPID`.
+3. `EthLink_GetMarking`, then apply: HAL `vlan_eth_hal_setMarkings`; otherwise `ip link set <Name>.<VLANId> type vlan egress-qos-map <SKBMark>:<EthernetPriorityMark>` per marking.
+4. Poll up to 10 × 2 s, send `VlanStatus=Up` when running.
+5. If the Link alias starts with `veip`, run `/etc/gpon_vlan_init.sh`.
 
----
+### Marking table
 
-### `EthLink_RefreshHandleThread()`
+`EthLink_AddMarking` finds the WAN Manager interface whose PSM `dmsb.wanmanager.if.<i>.Name` equals the Link alias, then reads the `Alias`, `SKBPort`, `SKBMark` and `EthernetPriorityMark` of each entry of its `Marking` table over the bus. The result is stored in `pstDataModelMarking` and appears as `X_RDK_Marking.{i}`. `EthLink_DeleteMarking` frees it.
 
-#### Purpose
+### WAN Manager notification
 
-Refreshes the marking table and the VLAN interface. It runs when `X_RDK_Refresh` is set to `true` on an enabled link.
+`EthLink_SendVirtualIfaceVlanStatus(path, status)` sets `<path>.VlanStatus` (`Up` or `Down`) on the WAN Manager component. The return value of the bus call is not checked.
 
-#### Processing
+### MAC address
 
-1. Detaches the thread.
-2. Calls `EthLink_AddMarking`.
-3. Calls `EthLink_TriggerVlanRefresh`.
-
-`EthLink_TriggerVlanRefresh` then:
-
-1. Reads the VLAN ID and TPID for the link (`EthLink_GetVlanIdAndTPId`).
-2. Reads the markings (`EthLink_GetMarking`).
-3. In HAL mode, sends the markings with `vlan_eth_hal_setMarkings`. In non-HAL mode, applies them with `EthLink_SetEgressQoSMap`, which runs `ip link set <iface> type vlan egress-qos-map`.
-4. Polls the interface status up to 10 times, with a 2-second wait between attempts.
-5. Sends `Up` to the WAN component when the interface is up.
-
----
-
-## WAN Status Notification
-
-`EthLink_SendVirtualIfaceVlanStatus(path, status)` writes `<path>.VlanStatus` to the WAN component. It uses the CCSP call `DmlEthSetParamValues` with the component name `WAN_COMPONENT_NAME` and the bus path `WAN_DBUS_PATH`. The status value is `Up` or `Down`.
-
----
-
-## Platform-Specific Code
-
-- The file also contains WAN bridge configuration code (`EthLink_CreateBridgeInterface`) that is compiled only under `COMCAST_VLAN_HAL_ENABLED`. Its details are not described in this document.
-
----
-
-## Notes
-
-- A `TODO` in `ethernet_apis.c` says a marking add failure should be retried. The current code does not retry. It logs the error and creates the VLAN without markings.
+`EthLink_GetMacAddr`: base MAC from PAM (`Device.DeviceInfo.X_CISCO_COM_BaseMacAddress`) + `MACAddrOffSet`. It backs the `MACAddress` parameter and the macvlan MAC.

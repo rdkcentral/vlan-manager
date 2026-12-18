@@ -1,114 +1,74 @@
 # VLAN Termination
 
-## Overview
+Manages `Device.X_RDK_Ethernet.VLANTermination.{i}.`: one instance is one tagged VLAN interface.
 
-The VLAN termination component manages `Device.X_RDK_Ethernet.VLANTermination.{i}.` instances. Each instance describes a tagged VLAN interface created on a base interface. The component creates the interface when `Enable` is set to `true`, removes it when `Enable` is set to `false`, and reports the interface status.
+Code: `vlan_apis.c` (logic), `vlan_dml.c` (handlers), `vlan_internal.c` (PSM load), `vlan_apis.h`.
 
-The implementation is in `source/TR-181/middle_layer_src/vlan_apis.c`, with parameter handling in `vlan_dml.c` and PSM loading in `vlan_internal.c`.
+For the end-to-end sequence see [architecture/component-diagram.md](../architecture/component-diagram.md#4-execution-flows).
 
 ---
 
-## Architecture
+## How it works
+
+`Enable` set → `Vlan_SetParamBoolValue` starts a thread (`Vlan_Enable` or `Vlan_Disable`) and returns. All work happens in that thread under `vlan_access_mutex` (recursive).
+
+The tagged interface is not created before the matching `Link` is prepared. The thread finds the Link from `LowerLayers` (`Device.X_RDK_Ethernet.Link.<n>`) and sets its parameters through `EthLink_SetParamBoolValue` and `EthLink_Commit`.
 
 ```mermaid
-graph LR
-    SET["Set Enable\n(vlan_dml.c)"]
-    THREAD["Detached pthread\n(runs Vlan_Enable or Vlan_Disable)"]
-    ENABLE["Vlan_Enable()"]
-    DISABLE["Vlan_Disable()"]
-    HAL["vlan_eth_hal.c\n(HAL mode)"]
-    IP["ip link\n(non-HAL mode)"]
-    STATUS["Interface status\n(SIOCGIFFLAGS)"]
-    WAN["WAN component\nVlanStatus"]
-
-    SET --> THREAD
-    THREAD --> ENABLE
-    THREAD --> DISABLE
-    ENABLE --> HAL
-    ENABLE --> IP
-    DISABLE --> HAL
-    DISABLE --> IP
-    ENABLE --> STATUS
-    ENABLE --> WAN
-    DISABLE --> WAN
+flowchart TD
+    A["Vlan_Enable"] --> B{"VLANId > 0?"}
+    B -- yes --> C["Link: PriorityTagging=true, Enable=true<br/>(loads markings, no interface)"]
+    C --> D["read interface status"]
+    D --> E{"HAL mode and interface exists?"}
+    E -- yes --> F["vlan_eth_hal_deleteInterface"]
+    E -- no --> G
+    F --> G["Vlan_CreateTaggedInterface"]
+    G --> H["poll IFF_RUNNING, 10 x 2 s"]
+    H -->|"up"| I["VlanStatus=Up to WAN Manager"]
+    H --> J["LastChange=uptime"]
+    I --> J
+    J --> K["Status=Up"]
+    B -- no --> L["Link: PriorityTagging=false, Enable=true<br/>(EthLink_Enable creates untagged interface)"]
+    L --> K
 ```
 
 ---
 
-## Key Components
-
-### Files
-
-| Type   | Path                                                          |
-| ------ | ------------------------------------------------------------- |
-| Source | `source/TR-181/middle_layer_src/vlan_apis.c`                  |
-| Source | `source/TR-181/middle_layer_src/vlan_dml.c`                   |
-| Source | `source/TR-181/middle_layer_src/vlan_internal.c`              |
-| Header | `source/TR-181/include/vlan_apis.h`                           |
-
----
-
-## Core Functions
+## Functions
 
 ### `Vlan_Enable()`
 
-#### Purpose
+1. Lock `vlan_access_mutex`.
+2. `VLANId > 0`:
+   1. `Vlan_SetEthLink(TRUE, TRUE)`: Link `PriorityTagging=true`, `Enable=true`, commit.
+   2. Read the interface status. In HAL mode, call `vlan_eth_hal_deleteInterface` unless the status is `NotPresent`/`Error`. A failed `ioctl` is reported as `Down`, so for a missing interface the delete is still sent.
+   3. `Vlan_CreateTaggedInterface`:
+      - HAL: `EthLink_GetMarking(Alias)` to collect the markings, then `vlan_eth_hal_createInterface` (VLAN ID, TPID, markings).
+      - `ip link`: `ip link add link <Alias> name <Name> type vlan id <VLANId>`, `ip link set <Name> up`, then `Vlan_SetMacAddr` (`platform_hal_GetBaseMacAddress` + Link `MACAddrOffSet`, `ip link set dev <Name> address <MAC>`).
+   4. Poll up to 10 times, 2 s apart. On `IFF_RUNNING`, send `VlanStatus=Up`.
+   5. Store `LastChange` from the system uptime.
+3. `VLANId <= 0`: `Vlan_SetEthLink(TRUE, FALSE)` and nothing else.
+4. Set `Status=Up`, unlock.
 
-Creates the tagged VLAN interface and reports its status.
-
-#### Processing
-
-1. Acquires `vlan_access_mutex`.
-2. Creates the tagged interface. In HAL mode, it calls `vlan_eth_hal_createInterface`. In non-HAL mode, it runs `ip link add link <Alias> name <Name> type vlan id <VLANId>` and `ip link set <Name> up`.
-3. Sets the interface MAC address. The base MAC address from `platform_hal_GetBaseMacAddress` is combined with `MACAddrOffSet`, and applied with `ip link set dev <Name> address <MAC>`.
-4. Polls the interface status up to 10 times, with a 2-second wait between attempts.
-5. Sends `Up` to the WAN component through `EthLink_SendVirtualIfaceVlanStatus`.
-6. Records `LastChange` from the system uptime.
-7. Releases the mutex.
-
----
+A creation failure sets `Status=Error` but the function still ends with `Status=Up` and does not stop the polling loop. `Status` read through the data model always comes from the kernel (`Vlan_GetStatus`), so the stored value is only a cache.
 
 ### `Vlan_Disable()`
 
-#### Purpose
+1. Lock the mutex.
+2. `Vlan_SetEthLink(FALSE, FALSE)`: Link `Enable=false` (frees the marking table), then `PriorityTagging=false`.
+3. If `VLANId > 0`: delete the tagged interface (HAL: `vlan_eth_hal_deleteInterface` if the interface is present; otherwise `ip link delete <Name>`). With `FEATURE_MAPT`, if `<Name>` equals sysevent `wan_ifname`, `ivi.ko` is unloaded first.
+4. `Status=Down`, send `VlanStatus=Down`, unlock.
 
-Removes the tagged VLAN interface and reports the change.
+### `Vlan_GetStatus()` / interface status
 
-#### Processing
-
-1. Acquires `vlan_access_mutex`.
-2. Removes the interface. In HAL mode, it calls the HAL delete path. In non-HAL mode, it runs `ip link delete <Name>`.
-3. Sends `Down` to the WAN component.
-4. Releases the mutex.
-
----
+`ioctl(SIOCGIFFLAGS)` on a datagram socket. `IFF_RUNNING` → `Up`, otherwise `Down`. An ioctl failure sets `Error` for the caller's status, but the function then still evaluates the flag (which is `FALSE`) and returns `Down`.
 
 ### `Vlan_Init()`
 
-#### Purpose
-
-Initialises the HAL client when HAL mode is enabled.
-
-#### Processing
-
-1. Calls `vlan_eth_hal_init()` when `VLAN_MANAGER_HAL_ENABLED` is defined.
-
-See [hal-abstraction.md](hal-abstraction.md).
+Calls `vlan_eth_hal_init()` when `VLAN_MANAGER_HAL_ENABLED` is defined.
 
 ---
 
-## Interface Status
+## Persistent configuration
 
-The status of a VLAN interface is read with `ioctl(SIOCGIFFLAGS)`. The `IFF_RUNNING` flag maps to `Up`, and the absence of the flag maps to `Down`. An ioctl failure maps to `Error`.
-
----
-
-## Persistent Configuration
-
-`VlanTerminationInitialize()` in `vlan_internal.c` loads the saved instances from PSM at startup. For each instance, the enable state, alias, name, lower layers, VLAN ID, TPID, base interface, and path are read. See the [configuration guide](../configuration-guide.md) for the key names.
-
----
-
-## Mutual Exclusion
-
-`VLAN_InitMutex()` creates a recursive mutex, `vlan_access_mutex`. `Vlan_Enable` and `Vlan_Disable` acquire this mutex for their full operation. `VLAN_DelMutex()` destroys it at shutdown.
+Instances are loaded from `dmsb.vlanmanager.*` by `VlanTerminationInitialize()` (see the [configuration guide](../configuration-guide.md)). Changes made through the data model are not written back to PSM by this component's code.
